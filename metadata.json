@@ -1,0 +1,6 @@
+{
+  "name": "TERADAM",
+  "description": "Klien SSH modern ala Termius dengan Terminal interaktif, SFTP file browser, Keychain, Snippets, Port Forwarding, dan Vault Sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

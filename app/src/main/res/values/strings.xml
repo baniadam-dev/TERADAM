@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">TERADAM</string>
+    <string name="nav_hosts">Hosts</string>
+    <string name="nav_terminal">Terminal</string>
+    <string name="nav_sftp">SFTP</string>
+    <string name="nav_vault">Keychain</string>
+    <string name="nav_settings">Setelan</string>
+    <string name="action_connect">Hubungkan</string>
+    <string name="action_quick_connect">Quick Connect</string>
+    <string name="action_add_host">Tambah Host</string>
+    <string name="action_save">Simpan</string>
+    <string name="action_cancel">Batal</string>
+    <string name="action_delete">Hapus</string>
+    <string name="action_trust_key">Percayai Kunci</string>
+    <string name="empty_hosts_title">Belum Ada Host Tersimpan</string>
+    <string name="empty_hosts_subtitle">Tambahkan server SSH, Linux Server, VPS Anda atau gunakan Quick Connect untuk langsung masuk ke terminal.</string>
+    <string name="about_github_url">https://github.com/baniadam-dev</string>
+    <string name="about_github_label">github.com/baniadam-dev</string>
+    <string name="about_github_cd">Buka profil GitHub baniadam-dev</string>
+    <string name="about_github_error">Tidak dapat membuka tautan GitHub</string>
+</resources>
