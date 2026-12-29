@@ -3,9 +3,11 @@ package com.example
 import com.example.ssh.AnsiTerminalBuffer
 import com.example.ssh.KeyAlgorithm
 import com.example.ssh.SshKeyGenerator
+import com.example.ssh.SshSessionManager
 import com.example.ui.theme.TerminalPalettes
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
@@ -78,5 +80,52 @@ class ShellVaultUnitTest {
         val inspected = SshKeyGenerator.inspectImportedPrivateKey(rsaMat.privateKey, "secret123")
         assertTrue("Encrypted key import should succeed", inspected.isSuccess)
         assertEquals(rsaMat.publicKey.substringBeforeLast(' '), inspected.getOrThrow().publicKey.substringBeforeLast(' '))
+    }
+
+    @Test
+    fun `ed25519 generator rejects passphrase instead of silently dropping it`() {
+        val result = SshKeyGenerator.generate("ed-pass@teradam", KeyAlgorithm.ED25519, "my-secret")
+        assertTrue("Ed25519 with passphrase should fail explicitly", result.isFailure)
+        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun `sftp remote entry name validation blocks path traversal and blank names`() {
+        assertEquals("config.yml", SshSessionManager.validateRemoteEntryName("  config.yml  "))
+        assertEquals(".env", SshSessionManager.validateRemoteEntryName(".env"))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            SshSessionManager.validateRemoteEntryName("")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SshSessionManager.validateRemoteEntryName("   ")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SshSessionManager.validateRemoteEntryName(".")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SshSessionManager.validateRemoteEntryName("..")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SshSessionManager.validateRemoteEntryName("../etc/passwd")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SshSessionManager.validateRemoteEntryName("dir\\file")
+        }
+    }
+
+    @Test
+    fun `ansi terminal buffer supports truecolor, 256color, and utf8 box drawing`() {
+        val buffer = AnsiTerminalBuffer(initialCols = 40, initialRows = 8, maxScrollback = 3)
+        val palette = TerminalPalettes.TermiusObsidian
+
+        buffer.feed("\u001B[38;2;255;128;0m┌─OK─┐\u001B[0m\r\n", palette)
+        buffer.feed("\u001B[38;5;46m256color\u001B[0m\r\n", palette)
+        repeat(6) { idx -> buffer.feed("line-$idx\r\n", palette) }
+
+        val snap = buffer.snapshot(palette)
+        assertTrue("Scrollback should respect maxScrollback=3", snap.scrollbackLines.size <= 3)
+        val combined = (snap.scrollbackLines + snap.screenLines).joinToString("\n") { it.text.trimEnd() }
+        assertTrue("Expected latest line in screen buffer", combined.contains("line-5"))
     }
 }

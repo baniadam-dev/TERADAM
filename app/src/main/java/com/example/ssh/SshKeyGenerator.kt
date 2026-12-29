@@ -35,6 +35,13 @@ object SshKeyGenerator {
         return try {
             val cleanComment = comment.ifBlank { "teradam@android" }
             if (algorithm == KeyAlgorithm.ED25519) {
+                if (passphrase.isNotEmpty()) {
+                    return Result.failure(
+                        IllegalArgumentException(
+                            "Passphrase file belum didukung untuk generator Ed25519. Kosongkan passphrase (kunci tetap terenkripsi Android Keystore di perangkat) atau gunakan RSA/ECDSA."
+                        )
+                    )
+                }
                 return Result.success(generateEd25519OpenSsh(cleanComment))
             }
 

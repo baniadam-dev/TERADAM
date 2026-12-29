@@ -30,11 +30,13 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.Properties
 import java.util.UUID
 import java.util.Vector
+import java.util.concurrent.ConcurrentHashMap
 
 enum class SessionStatus {
     CONNECTING,
@@ -119,6 +121,10 @@ class SshSessionManager(
     private val _activeSessionId = MutableStateFlow<String?>(null)
     val activeSessionId: StateFlow<String?> = _activeSessionId.asStateFlow()
 
+    private val hostKeyPromptQueue = ArrayDeque<PendingHostKeyPrompt>()
+    private val passwordPromptQueue = ArrayDeque<PendingPasswordPrompt>()
+    private val promptsLock = Any()
+
     private val _pendingHostKeyPrompt = MutableStateFlow<PendingHostKeyPrompt?>(null)
     val pendingHostKeyPrompt: StateFlow<PendingHostKeyPrompt?> = _pendingHostKeyPrompt.asStateFlow()
 
@@ -132,7 +138,7 @@ class SshSessionManager(
     val sftpState: StateFlow<SftpBrowserState> = _sftpState.asStateFlow()
 
     // Active Port Forwarding tunnels
-    private val tunnelSessions = mutableMapOf<Long, Pair<Session, PortForwardEntity>>()
+    private val tunnelSessions = ConcurrentHashMap<Long, Pair<Session, PortForwardEntity>>()
     private val _activeTunnelIds = MutableStateFlow<Set<Long>>(emptySet())
     val activeTunnelIds: StateFlow<Set<Long>> = _activeTunnelIds.asStateFlow()
 
@@ -146,15 +152,39 @@ class SshSessionManager(
         _activeSessionId.value = sessionId
     }
 
+    private fun enqueueHostKeyPrompt(prompt: PendingHostKeyPrompt) {
+        synchronized(promptsLock) {
+            hostKeyPromptQueue.addLast(prompt)
+            if (_pendingHostKeyPrompt.value == null) {
+                _pendingHostKeyPrompt.value = hostKeyPromptQueue.firstOrNull()
+            }
+        }
+    }
+
+    private fun enqueuePasswordPrompt(prompt: PendingPasswordPrompt) {
+        synchronized(promptsLock) {
+            passwordPromptQueue.addLast(prompt)
+            if (_pendingPasswordPrompt.value == null) {
+                _pendingPasswordPrompt.value = passwordPromptQueue.firstOrNull()
+            }
+        }
+    }
+
     fun resolveHostKeyPrompt(trusted: Boolean) {
-        val current = _pendingHostKeyPrompt.value ?: return
-        _pendingHostKeyPrompt.value = null
+        val current = synchronized(promptsLock) {
+            val head = hostKeyPromptQueue.removeFirstOrNull()
+            _pendingHostKeyPrompt.value = hostKeyPromptQueue.firstOrNull()
+            head
+        } ?: return
         current.decision.complete(trusted)
     }
 
     fun resolvePasswordPrompt(password: String?) {
-        val current = _pendingPasswordPrompt.value ?: return
-        _pendingPasswordPrompt.value = null
+        val current = synchronized(promptsLock) {
+            val head = passwordPromptQueue.removeFirstOrNull()
+            _pendingPasswordPrompt.value = passwordPromptQueue.firstOrNull()
+            head
+        } ?: return
         current.response.complete(password)
     }
 
@@ -315,13 +345,14 @@ class SshSessionManager(
     }
 
     private suspend fun readStreamLoop(managed: ManagedTerminalSession, inputStream: InputStream) {
-        val bufferBytes = ByteArray(4096)
+        val reader = InputStreamReader(inputStream, Charsets.UTF_8)
+        val charBuffer = CharArray(4096)
         try {
             while (true) {
-                val read = inputStream.read(bufferBytes)
+                val read = reader.read(charBuffer)
                 if (read < 0) break
                 if (read > 0) {
-                    val chunk = String(bufferBytes, 0, read, Charsets.UTF_8)
+                    val chunk = String(charBuffer, 0, read)
                     val palette = resolvePalette(managed.host.terminalThemeId)
                     managed.buffer.feed(chunk, palette)
                     publishSessions()
@@ -436,9 +467,11 @@ class SshSessionManager(
 
             override fun promptPassword(message: String?): Boolean {
                 val deferred = CompletableDeferred<String?>()
-                _pendingPasswordPrompt.value = PendingPasswordPrompt(
-                    promptText = message ?: "Masukkan password untuk ${host.username}@${host.hostname}",
-                    response = deferred
+                enqueuePasswordPrompt(
+                    PendingPasswordPrompt(
+                        promptText = message ?: "Masukkan password untuk ${host.username}@${host.hostname}",
+                        response = deferred
+                    )
                 )
                 val pwd = runBlocking { deferred.await() }
                 promptResultPassword = pwd
@@ -464,14 +497,16 @@ class SshSessionManager(
                 val algo = hk?.type ?: "SSH"
 
                 val deferred = CompletableDeferred<Boolean>()
-                _pendingHostKeyPrompt.value = PendingHostKeyPrompt(
-                    hostname = host.hostname,
-                    port = host.port,
-                    algorithm = algo,
-                    fingerprint = fp,
-                    hostKeyBase64 = base64,
-                    isKeyChanged = isChanged,
-                    decision = deferred
+                enqueueHostKeyPrompt(
+                    PendingHostKeyPrompt(
+                        hostname = host.hostname,
+                        port = host.port,
+                        algorithm = algo,
+                        fingerprint = fp,
+                        hostKeyBase64 = base64,
+                        isKeyChanged = isChanged,
+                        decision = deferred
+                    )
                 )
                 val trusted = runBlocking { deferred.await() }
                 if (trusted && hk != null) {
@@ -619,9 +654,10 @@ class SshSessionManager(
 
     suspend fun createSftpFolder(folderName: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
+            val cleanName = validateRemoteEntryName(folderName)
             val ch = sftpChannel ?: return@withContext Result.failure(IllegalStateException("SFTP belum terhubung"))
             val base = _sftpState.value.currentPath.trimEnd('/')
-            val target = if (base.isEmpty()) "/$folderName" else "$base/$folderName"
+            val target = if (base.isEmpty()) "/$cleanName" else "$base/$cleanName"
             ch.mkdir(target)
             listSftpPathInternal(_sftpState.value.currentPath)
             Result.success(Unit)
@@ -632,9 +668,10 @@ class SshSessionManager(
 
     suspend fun createSftpEmptyFile(fileName: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
+            val cleanName = validateRemoteEntryName(fileName)
             val ch = sftpChannel ?: return@withContext Result.failure(IllegalStateException("SFTP belum terhubung"))
             val base = _sftpState.value.currentPath.trimEnd('/')
-            val target = if (base.isEmpty()) "/$fileName" else "$base/$fileName"
+            val target = if (base.isEmpty()) "/$cleanName" else "$base/$cleanName"
             ch.put(ByteArray(0).inputStream(), target)
             listSftpPathInternal(_sftpState.value.currentPath)
             Result.success(Unit)
@@ -645,9 +682,10 @@ class SshSessionManager(
 
     suspend fun renameSftpItem(item: SftpFileItem, newName: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
+            val cleanName = validateRemoteEntryName(newName)
             val ch = sftpChannel ?: return@withContext Result.failure(IllegalStateException("SFTP belum terhubung"))
             val parent = item.fullPath.substringBeforeLast('/', "")
-            val newPath = if (parent.isEmpty()) "/$newName" else "$parent/$newName"
+            val newPath = if (parent.isEmpty()) "/$cleanName" else "$parent/$cleanName"
             ch.rename(item.fullPath, newPath)
             listSftpPathInternal(_sftpState.value.currentPath)
             Result.success(Unit)
@@ -741,8 +779,9 @@ class SshSessionManager(
 
     fun togglePortForward(rule: PortForwardEntity, host: HostEntity) {
         scope.launch {
-            if (tunnelSessions.containsKey(rule.id)) {
-                val (sess, existingRule) = tunnelSessions.remove(rule.id)!!
+            val removed = tunnelSessions.remove(rule.id)
+            if (removed != null) {
+                val (sess, existingRule) = removed
                 try {
                     if (existingRule.forwardType == PortForwardType.LOCAL.name) {
                         sess.delPortForwardingL(existingRule.bindAddress, existingRule.localPort)
@@ -778,6 +817,18 @@ class SshSessionManager(
                     _tunnelError.value = e.localizedMessage ?: "Gagal mengaktifkan tunnel ${rule.label}"
                 }
             }
+        }
+    }
+
+    companion object {
+        internal fun validateRemoteEntryName(rawName: String): String {
+            val clean = rawName.trim()
+            require(clean.isNotEmpty()) { "Nama file/folder tidak boleh kosong." }
+            require(clean != "." && clean != "..") { "Nama file/folder tidak valid." }
+            require('/' !in clean && '\\' !in clean && '\u0000' !in clean) {
+                "Nama file/folder tidak boleh mengandung karakter path ('/' atau '\\')."
+            }
+            return clean
         }
     }
 }
