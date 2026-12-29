@@ -578,15 +578,29 @@ private fun GenerateKeyDialog(
                     KeyAlgorithm.entries.forEach { entry ->
                         FilterChip(
                             selected = algo == entry,
-                            onClick = { algo = entry },
+                            onClick = {
+                                algo = entry
+                                if (entry == KeyAlgorithm.ED25519) {
+                                    passphrase = ""
+                                }
+                            },
                             label = { Text(entry.label) }
                         )
                     }
                 }
+                val isEd25519 = algo == KeyAlgorithm.ED25519
                 OutlinedTextField(
                     value = passphrase,
                     onValueChange = { passphrase = it },
+                    enabled = !isEd25519,
                     label = { Text("Passphrase (opsional)") },
+                    supportingText = if (isEd25519) {
+                        {
+                            Text("Ed25519 otomatis terenkripsi Android Keystore di perangkat. Pilih RSA/ECDSA jika butuh passphrase file.")
+                        }
+                    } else {
+                        null
+                    },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()

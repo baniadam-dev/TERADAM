@@ -42,10 +42,10 @@ class CryptoManager {
 
     fun encrypt(plainText: String): String {
         if (plainText.isEmpty()) return ""
-        val secretKey = getOrCreateKey() ?: return "PLAIN:" + Base64.encodeToString(
-            plainText.toByteArray(Charsets.UTF_8),
-            Base64.NO_WRAP
-        )
+        val secretKey = getOrCreateKey()
+            ?: throw IllegalStateException(
+                "Android Keystore tidak tersedia. Enkripsi kredensial gagal (penyimpanan plaintext ditolak)."
+            )
         val cipher = Cipher.getInstance(transformation)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey)
         val iv = cipher.iv
